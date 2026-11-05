@@ -1,0 +1,22 @@
+name: test
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Parsers and formatters
+        run: node tests/model.test.js
+      - name: All text renders as plain text
+        run: node tests/plaintext.test.js
+      - name: Sensor discovery script
+        run: shellcheck bin/discover
+      - name: Discovery runs and prints JSON
+        run: bin/discover | jq -e '.threads > 0'
+      - name: Manifest entry point exists and defaults cover the schema
+        run: |
+          test -f "$(jq -r .entryPoints.barWidget manifest.json)"
+          jq -e '.barWidget as $w | [$w.schema[].key] - ($w.defaults | keys) == []' manifest.json

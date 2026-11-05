@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Finds which sysfs files hold this machine's sensors, once, so the panel can
+# read them directly every tick without walking /sys again. Prints one JSON
+# object. Every probe is best-effort: missing hardware is simply left out.
+set -u
+shopt -s nullglob
+
+read_file() { [[ -r "$1" ]] && tr -d '\n' <"$1" 2>/dev/null; }
+
+# ---- CPU temperature: the package sensor of the usual CPU drivers, then the
+#      x86 package thermal zone, then any zone that looks like a CPU.
+cpu_temp=""
+for hw in /sys/class/hwmon/hwmon*; do
+  name=$(read_file "$hw/name")
+  case "$name" in
+    coretemp)
+      for label in "$hw"/temp*_label; do
+        if [[ $(read_file "$label") == Package* ]]; then cpu_temp=${label%_label}_input; break; fi
+      done
+      [[ -z $cpu_temp && -r $hw/temp1_input ]] && cpu_temp=$hw/temp1_input ;;
+    k10temp|zenpower)
+      for label in "$hw"/temp*_label; do
+        if [[ $(read_file "$label") == Tctl || $(read_file "$label") == Tdie ]]; then cpu_temp=${label%_label}_input; break; fi
+      done
+      [[ -z $cpu_temp && -r $hw/temp1_input ]] && cpu_temp=$hw/temp1_input ;;
+    cpu_thermal|soc_thermal)
+      [[ -r $hw/temp1_input ]] && cpu_temp=$hw/temp1_input ;;
+  esac
+  [[ -n $cpu_temp ]] && break
+done
+if [[ -z $cpu_temp ]]; then
+  for zone in /sys/class/thermal/thermal_zone*; do
+    case "$(read_file "$zone/type")" in
+      x86_pkg_temp|TCPU|cpu*|CPU*|soc*) cpu_temp=$zone/temp; break ;;
+    esac
+  done
+fi
+
+# ---- Every labelled temperature and fan, for the Sensors page.
+temps=()
+fans=()
+for hw in /sys/class/hwmon/hwmon*; do
+  name=$(read_file "$hw/name")
+  for input in "$hw"/temp*_input; do
+    label=$(read_file "${input%_input}_label")
+    # Per-core coretemp rows are noise next to the package value.
+    [[ $name == coretemp && $label == Core* ]] && continue
+    temps+=("$(jq -cn --arg c "$name" --arg l "$label" --arg p "$input" '{chip:$c,label:$l,path:$p}')")
+  done
+  for input in "$hw"/fan*_input; do
+    label=$(read_file "${input%_input}_label")
+    fans+=("$(jq -cn --arg c "$name" --arg l "${label:-fan}" --arg p "$input" '{chip:$c,label:$l,path:$p}')")
+  done
+done
+
+# ---- GPU. AMD reports real utilisation; Intel only exposes clocks without
+#      root, so the panel shows the clock against its maximum; NVIDIA needs
+#      nvidia-smi.
+gpu='null'
+for card in /sys/class/drm/card[0-9]; do
+  dev=$card/device
+  if [[ -r $dev/gpu_busy_percent ]]; then
+    hwmon=( "$dev"/hwmon/hwmon*/temp1_input )
+    gpu=$(jq -cn --arg busy "$dev/gpu_busy_percent" \
+      --arg used "$( [[ -r $dev/mem_info_vram_used ]] && echo "$dev/mem_info_vram_used")" \
+      --arg total "$(read_file "$dev/mem_info_vram_total")" \
+      --arg temp "${hwmon[0]:-}" \
+      '{kind:"amd",busy:$busy,vramUsed:$used,vramTotal:($total|tonumber? // 0),temp:$temp}')
+    break
+  fi
+  # i915 puts the clocks on the card; xe puts them under the GT.
+  act=""; max=""
+  xe=$dev/tile0/gt0/freq0
+  if [[ -r $card/gt_act_freq_mhz ]]; then act=$card/gt_act_freq_mhz; max=$(read_file "$card/gt_max_freq_mhz")
+  elif [[ -r $xe/act_freq ]]; then act=$xe/act_freq; max=$(read_file "$xe/max_freq")
+  fi
+  if [[ -n $act ]]; then
+    gpu=$(jq -cn --arg act "$act" --arg max "$max" '{kind:"intel",freq:$act,maxFreq:($max|tonumber? // 0)}')
+    break
+  fi
+done
+if [[ $gpu == null ]] && command -v nvidia-smi >/dev/null 2>&1; then
+  gpu='{"kind":"nvidia"}'
+fi
+
+# ---- Battery draw. Some batteries report power, others current and voltage.
+battery='null'
+for bat in /sys/class/power_supply/BAT*; do
+  if [[ -r $bat/power_now ]]; then
+    battery=$(jq -cn --arg p "$bat/power_now" --arg s "$bat/status" '{power:$p,status:$s}')
+  elif [[ -r $bat/current_now && -r $bat/voltage_now ]]; then
+    battery=$(jq -cn --arg c "$bat/current_now" --arg v "$bat/voltage_now" --arg s "$bat/status" '{current:$c,voltage:$v,status:$s}')
+  fi
+  break
+done
+
+# ---- Physical network interfaces (a tunnel or bridge would count traffic twice)
+#      and whole disks (partitions and device-mapper would too).
+ifaces=()
+for net in /sys/class/net/*; do [[ -e $net/device ]] && ifaces+=("$(basename "$net")"); done
+disks=()
+for blk in /sys/block/*; do
+  case "$(basename "$blk")" in loop*|ram*|zram*|dm-*|sr*|fd*) continue ;; esac
+  disks+=("$(basename "$blk")")
+done
+
+model=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//; s/([^)]*)//g; s/ CPU / /; s/ \+/ /g; s/ *@.*//')
+
+jq -n \
+  --arg cpuTemp "$cpu_temp" \
+  --arg model "$model" \
+  --argjson threads "$(nproc)" \
+  --arg host "$(cat /proc/sys/kernel/hostname)" \
+  --arg kernel "$(uname -r)" \
+  --argjson gpu "$gpu" \
+  --argjson battery "$battery" \
+  --argjson temps "[$(IFS=,; echo "${temps[*]}")]" \
+  --argjson fans "[$(IFS=,; echo "${fans[*]}")]" \
+  --argjson interfaces "$(printf '%s\n' "${ifaces[@]}" | jq -R . | jq -sc 'map(select(. != ""))')" \
+  --argjson disks "$(printf '%s\n' "${disks[@]}" | jq -R . | jq -sc 'map(select(. != ""))')" \
+  '{cpuTemp:$cpuTemp, model:$model, threads:$threads, hostname:$host, kernel:$kernel,
+    gpu:$gpu, battery:$battery, temps:$temps, fans:$fans, interfaces:$interfaces, disks:$disks}'
