@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.aryanhamedani.system-monitor",
   "name": "System Monitor",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "author": "Aryan Hamedani",
   "license": "MIT",
   "description": "CPU, memory, temperatures, GPU, network, disk, power and processes in the bar, with live graphs. Reads /proc and /sys directly, so it costs almost nothing.",
