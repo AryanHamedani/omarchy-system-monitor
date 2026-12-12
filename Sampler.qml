@@ -7,8 +7,8 @@ import "Model.js" as Model
 // Nothing is spawned per tick: FileView reads in-process. Each tick reads only
 // what `needs` asks for, so a closed popup with three bar metrics costs three
 // small file reads. Subprocesses run only for things the kernel has no file
-// for: one discovery at startup, df every 30 s while storage is shown, and top
-// while the Processes tab is open.
+// for: one discovery at startup, df while storage is needed, and top while
+// the Processes tab is open.
 Item {
   id: root
   visible: false
@@ -18,6 +18,7 @@ Item {
   property int interval: 2000
   property int historyLength: 60
   property string networkInterface: ""
+  property string storageMount: "/"
   property bool wantProcesses: false
   property string processSort: "cpu"
   property int processCount: 8
@@ -37,6 +38,7 @@ Item {
   property var net: ({ rx: 0, tx: 0, totalRx: 0, totalTx: 0, interfaces: [] })
   property var disk: ({ read: 0, write: 0 })
   property var storage: []
+  property var storageRow: null
   property var power: ({ watts: -1, status: "" })
   property var fans: []
   property var temps: []
@@ -53,6 +55,7 @@ Item {
   property real _netTime: 0
   property real _diskTime: 0
   property real _dfTime: 0
+  property real _storageMountTime: 0
 
   readonly property var netInterfaces: networkInterface !== "" ? [networkInterface] : info.interfaces
 
@@ -144,6 +147,11 @@ Item {
       _dfTime = now
       dfProcess.running = true
     }
+    if (need("storageMount") && !mountProcess.running && now - _storageMountTime > 30000) {
+      _storageMountTime = now
+      mountProcess.target = storageMount
+      mountProcess.running = true
+    }
     if (need("power")) samplePower(h)
     if (need("fan") || need("sensors")) {
       var f = []
@@ -217,6 +225,11 @@ Item {
   onProcessSortChanged: if (wantProcesses && !topProcess.running) topProcess.running = true
   onHistoryLengthChanged: history = ({})
   onNetworkInterfaceChanged: { _netPrev = null; history = ({}) }
+  onStorageMountChanged: {
+    storageRow = null
+    _storageMountTime = 0
+    if (ready && need("storageMount")) Qt.callLater(sample)
+  }
 
   Component.onCompleted: rescan()
 
@@ -272,6 +285,21 @@ Item {
       "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs", "-x", "overlay", "-x", "squashfs", "-x", "ramfs"]
     environment: ({ LC_ALL: "C" })
     stdout: StdioCollector { onStreamFinished: root.storage = Model.parseDf(text) }
+  }
+
+  // Query the chosen mount directly: df's whole-filesystem listing can hide
+  // mounts that share a source, such as Btrfs subvolumes.
+  Process {
+    id: mountProcess
+    property string target: ""
+    command: ["df", "-B1", "--output=size,used,avail,target", "--", target]
+    environment: ({ LC_ALL: "C" })
+    stdout: StdioCollector {
+      onStreamFinished: {
+        if (mountProcess.target === root.storageMount)
+          root.storageRow = Model.parseStorageMount(text, mountProcess.target)
+      }
+    }
   }
 
   Process {

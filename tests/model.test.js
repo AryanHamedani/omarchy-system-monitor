@@ -57,9 +57,15 @@ assert.equal(df.length, 2)
 assert.equal(df[0].mount, "/")
 assert.equal(df[0].percent, 25)
 assert.equal(df[1].mount, "/boot")
-assert.equal(M.storageForMount(df, "/boot").percent, 50)
-assert.equal(M.storageForMount(df, "/mnt/backup"), null)
-assert.equal(M.storageForMount([], "/"), null)
+
+// A direct df query can see a mount the deduplicated filesystem list omits.
+const mountHeader = "1B-blocks Used Avail Mounted on\n"
+eq(M.parseStorageMount(mountHeader + " 1000 250 750 /home\n", "/home"),
+  { mount: "/home", used: 250, avail: 750, percent: 25 })
+eq(M.parseStorageMount(mountHeader + " 500 100 400 /media/Backup Disk\n", "/media/Backup Disk"),
+  { mount: "/media/Backup Disk", used: 100, avail: 400, percent: 20 })
+assert.equal(M.parseStorageMount(mountHeader + " 1000 250 750 /home\n", "/home/user"), null)
+assert.equal(M.parseStorageMount(mountHeader, "/"), null)
 
 assert.equal(M.compactRate(0), "  0B")
 assert.equal(M.compactRate(512000), "512K")

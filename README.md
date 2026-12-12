@@ -93,7 +93,7 @@ no file:
 | Program | When |
 |---|---|
 | `bin/discover` | once at startup, to find the sensors (about 80 ms) |
-| `df` | every 30 s, while storage is on screen |
+| `df` | every 30 s for the storage list when shown, and separately for the chosen mount when its bar metric or alerts are enabled |
 | `top` | each update, while the Processes tab is open |
 | `nvidia-smi` | one streaming process, while an NVIDIA GPU is on screen |
 

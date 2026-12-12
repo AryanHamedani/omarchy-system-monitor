@@ -26,6 +26,7 @@ UI.Panel {
     interval: root.intervalMs
     historyLength: root.historyLength
     networkInterface: root.networkInterface
+    storageMount: root.storageMount
     wantProcesses: root.opened && root.page === "processes"
     processSort: root.processSort
     processCount: root.processCount
@@ -66,8 +67,11 @@ UI.Panel {
   // ---- What the sampler has to read right now.
   readonly property var needs: {
     var n = {}
-    for (var i = 0; i < barMetrics.length; i++) n[barMetrics[i]] = true
-    if (alerts) { n.cpu = true; n.memory = true; n.temperature = true; n.storage = true }
+    for (var i = 0; i < barMetrics.length; i++) {
+      var metric = barMetrics[i]
+      n[metric === "storage" ? "storageMount" : metric] = true
+    }
+    if (alerts) { n.cpu = true; n.memory = true; n.temperature = true; n.storageMount = true }
     if (opened) {
       n.cpu = true; n.memory = true; n.swap = true; n.load = true; n.temperature = true
       if (page === "overview") { n.freq = true; n.gpu = !!sampler.info.gpu; n.network = true; n.disk = true; n.storage = true }
@@ -101,7 +105,7 @@ UI.Panel {
   function alpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
 
   // ---- One place that knows each metric.
-  readonly property var storageRow: Model.storageForMount(sampler.storage, storageMount)
+  readonly property var storageRow: sampler.storageRow
 
   function level(id) {
     switch (id) {
@@ -173,7 +177,9 @@ UI.Panel {
         return short ? Model.compactRate(sampler.net.rx, bits).trim()
           : Model.ICONS.down + Model.compactRate(sampler.net.rx, bits) + " " + Model.ICONS.up + Model.compactRate(sampler.net.tx, bits)
       case "disk": return Model.compactRate(sampler.disk.read + sampler.disk.write, false).trim()
-      case "storage": return storageRow ? Model.pad(Math.round(storageRow.percent), short ? 2 : 3) + (short ? "" : "%") : "N/A"
+      case "storage": return storageRow
+        ? Model.pad(Math.round(storageRow.percent), short ? 2 : 3) + (short ? "" : "%")
+        : (short ? "N/A" : " N/A")
       case "power": return sampler.power.watts < 0 ? "--W" : Model.pad(sampler.power.watts.toFixed(1), 4) + "W"
       case "fan": var rpm = fanRpm(); return isFinite(rpm) ? (rpm / 1000).toFixed(1) + "k" : "--"
       case "load": return sampler.load.one.toFixed(short ? 1 : 2)
@@ -273,6 +279,16 @@ UI.Panel {
 
   readonly property bool vertical: bar ? bar.vertical : false
   readonly property var visibleMetrics: barMetrics.filter(function(id) { return !root.autoHide || root.level(id) > 0 })
+  readonly property int storageValueWidth: Math.ceil(Math.max(
+    storageValueFont.advanceWidth(vertical ? "100" : "100%"),
+    storageValueFont.advanceWidth(vertical ? "N/A" : " N/A")
+  ))
+
+  FontMetrics {
+    id: storageValueFont
+    font.family: root.fontFamily
+    font.pixelSize: root.vertical ? Style.font.caption : Style.font.body
+  }
 
   UI.WidgetButton {
     id: barButton
@@ -353,6 +369,8 @@ UI.Panel {
       Text {
         textFormat: Text.PlainText
         visible: cell.style === "text" || (root.vertical && cell.style !== "icon")
+        width: cell.metric === "storage" ? root.storageValueWidth : implicitWidth
+        horizontalAlignment: cell.metric === "storage" ? Text.AlignRight : Text.AlignLeft
         text: root.barText(cell.metric, root.vertical)
         color: cell.lvl > 0 ? cell.toned : cell.base
         font.family: root.fontFamily

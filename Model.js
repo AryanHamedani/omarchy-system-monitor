@@ -196,16 +196,24 @@ function parseDf(text) {
     var size = Number(f[3]), used = Number(f[4]), avail = Number(f[5])
     if (!(size > 0) || seen[f[0]]) continue
     seen[f[0]] = true
-    // Percent of what a user can actually fill, as df's own Use% counts it.
     out.push({ mount: f[1], fstype: f[2], size: size, used: used, avail: avail,
-               percent: used + avail > 0 ? 100 * used / (used + avail) : 0 })
+               percent: storagePercent(used, avail) })
   }
   return out
 }
 
-function storageForMount(rows, mount) {
-  for (var i = 0; i < rows.length; i++) if (rows[i].mount === mount) return rows[i]
-  return null
+// df --output=size,used,avail,target -- path can report the parent filesystem
+// for a directory that is not a mount. Only accept the exact requested target.
+function parseStorageMount(text, mount) {
+  var fields = /\n[ \t]*(\d+)[ \t]+(\d+)[ \t]+(-?\d+)[ \t]+([^\n]+)\n?$/.exec(String(text || ""))
+  if (!fields || fields[4] !== mount || Number(fields[1]) <= 0) return null
+  var used = Number(fields[2]), avail = Number(fields[3])
+  return { mount: mount, used: used, avail: avail, percent: storagePercent(used, avail) }
+}
+
+// Percent of what a user can actually fill, as df's own Use% counts it.
+function storagePercent(used, avail) {
+  return used + avail > 0 ? 100 * used / (used + avail) : 0
 }
 
 // hwmon chip + label -> something a person recognises.
