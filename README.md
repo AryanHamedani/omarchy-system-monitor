@@ -6,8 +6,7 @@
 
 Live system resources in the Omarchy bar, and a panel with graphs, per-core
 load, top processes and every sensor the machine has. It draws only with the
-current theme's colors, so it matches every Omarchy theme and follows theme
-switches live. With the panel closed it uses **about 0.03 % of one CPU core**.
+current theme's colors and follows theme switches live.
 
 ![The panel's Overview, Processes and Sensors tabs](preview.png)
 
@@ -23,8 +22,6 @@ switches live. With the panel closed it uses **about 0.03 % of one CPU core**.
   utilisation needs root.
 
 ## Install
-
-From the [Omarchy plugin marketplace](https://omarchyplugins.com), or:
 
 ```bash
 omarchy plugin add https://github.com/AryanHamedani/omarchy-system-monitor --enable
@@ -74,9 +71,8 @@ styles: **Values**, **Meters**, **Graphs** (sparklines) or **Icons only**
 - **Overview**: CPU graph, clock and per-core bars; memory used / cached /
   free and swap; GPU; network graph per interface (VPN tunnels listed
   separately); disk read/write graph and space per filesystem.
-- **Processes**: the top processes by CPU or memory, live. Hover one of
-  yours to end it (SIGTERM, after a confirmation). Other users' and system
-  processes can't be ended from here.
+- **Processes**: a read-only list of the top processes by CPU or memory,
+  updated live. Use `btop` or your process manager to end a process.
 - **Sensors**: every temperature, fans, battery draw, storage, system facts.
 
 Right-click runs `btop` (configurable). Middle-click opens Processes.
@@ -125,7 +121,7 @@ Setup › Plugins › System Monitor, or the entry in `~/.config/omarchy/shell.j
 | `networkInterface` | `""` | empty adds up physical interfaces; name one to watch only it |
 | `networkUnits` | `Bytes` | or `Bits` |
 | `temperatureUnit` | `Celsius` | or `Fahrenheit` |
-| `storageMount` | `/` | mount the bar's Storage metric reports |
+| `storageMount` | `/` | exact mount the bar's Storage metric reports; if unavailable, no other filesystem is substituted |
 | `cpuWarning` / `cpuCritical` | `70` / `90` | percent; also used for GPU and load per thread |
 | `memoryWarning` / `memoryCritical` | `80` / `92` | percent; also used for swap |
 | `temperatureWarning` / `temperatureCritical` | `80` / `95` | °C |

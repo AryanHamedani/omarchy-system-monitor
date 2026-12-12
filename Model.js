@@ -22,7 +22,6 @@ var ICONS = {
   sensors: "\u{F050F}",      // md-thermometer
   overview: "\u{F0128}",     // md-chart_areaspline
   terminal: "\u{F018D}",     // md-console
-  close: "\u{F0156}",        // md-close
   refresh: "\u{F0450}"       // md-refresh
 }
 
@@ -202,6 +201,11 @@ function parseDf(text) {
                percent: used + avail > 0 ? 100 * used / (used + avail) : 0 })
   }
   return out
+}
+
+function storageForMount(rows, mount) {
+  for (var i = 0; i < rows.length; i++) if (rows[i].mount === mount) return rows[i]
+  return null
 }
 
 // hwmon chip + label -> something a person recognises.

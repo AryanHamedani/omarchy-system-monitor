@@ -79,9 +79,6 @@ UI.Panel {
   // ---- Popup state.
   property string page: "overview"           // overview | processes | sensors
   property string processSort: "cpu"
-  property var pendingKill: null              // { pid, name }
-  property string notice: ""
-  property bool noticeIsError: false
   readonly property string user: Quickshell.env("USER") || ""
 
   // ---- Colors.
@@ -104,11 +101,7 @@ UI.Panel {
   function alpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
 
   // ---- One place that knows each metric.
-  readonly property var storageRow: {
-    var rows = sampler.storage
-    for (var i = 0; i < rows.length; i++) if (rows[i].mount === storageMount) return rows[i]
-    return rows.length ? rows[0] : null
-  }
+  readonly property var storageRow: Model.storageForMount(sampler.storage, storageMount)
 
   function level(id) {
     switch (id) {
@@ -180,7 +173,7 @@ UI.Panel {
         return short ? Model.compactRate(sampler.net.rx, bits).trim()
           : Model.ICONS.down + Model.compactRate(sampler.net.rx, bits) + " " + Model.ICONS.up + Model.compactRate(sampler.net.tx, bits)
       case "disk": return Model.compactRate(sampler.disk.read + sampler.disk.write, false).trim()
-      case "storage": return storageRow ? Model.pad(Math.round(storageRow.percent), short ? 2 : 3) + (short ? "" : "%") : " --%"
+      case "storage": return storageRow ? Model.pad(Math.round(storageRow.percent), short ? 2 : 3) + (short ? "" : "%") : "N/A"
       case "power": return sampler.power.watts < 0 ? "--W" : Model.pad(sampler.power.watts.toFixed(1), 4) + "W"
       case "fan": var rpm = fanRpm(); return isFinite(rpm) ? (rpm / 1000).toFixed(1) + "k" : "--"
       case "load": return sampler.load.one.toFixed(short ? 1 : 2)
@@ -200,7 +193,9 @@ UI.Panel {
         : "GPU " + Model.percent(sampler.gpu.percent)
       case "network": return "Network " + Model.ICONS.down + " " + Model.rate(sampler.net.rx, bits) + "  " + Model.ICONS.up + " " + Model.rate(sampler.net.tx, bits)
       case "disk": return "Disk read " + Model.rate(sampler.disk.read) + ", write " + Model.rate(sampler.disk.write)
-      case "storage": return storageRow ? "Storage " + storageRow.mount + " " + Model.bytes(storageRow.used) + " of " + Model.bytes(storageRow.used + storageRow.avail) : "Storage --"
+      case "storage": return storageRow
+        ? "Storage " + storageRow.mount + " " + Model.bytes(storageRow.used) + " of " + Model.bytes(storageRow.used + storageRow.avail)
+        : "Storage " + storageMount + " unavailable"
       case "power": return "Power " + (sampler.power.watts >= 0 ? sampler.power.watts.toFixed(1) + " W" : "--") + (sampler.power.status ? " · " + sampler.power.status : "")
       case "fan": return "Fan " + (isFinite(fanRpm()) ? Math.round(fanRpm()) + " rpm" : "--")
       case "load": return "Load " + sampler.load.one.toFixed(2) + " " + sampler.load.five.toFixed(2) + " " + sampler.load.fifteen.toFixed(2)
@@ -222,20 +217,6 @@ UI.Panel {
   function runTerminal() {
     if (terminalCommand !== "" && bar) bar.run(terminalCommand)
     close()
-  }
-
-  function endProcess(pid, name) {
-    if (killProcess.running) return
-    killProcess.target = name
-    killProcess.command = ["kill", "-TERM", String(pid)]
-    killProcess.running = true
-    pendingKill = null
-  }
-
-  function showNotice(text, isError) {
-    notice = text
-    noticeIsError = isError
-    noticeTimer.restart()
   }
 
   // ---- Alerts. Only the first bar's instance notifies, so a second monitor
@@ -263,22 +244,6 @@ UI.Panel {
     }
     criticalSince = since
     lastAlert = last
-  }
-
-  onOpenedChanged: {
-    if (!opened) { pendingKill = null; notice = "" }
-  }
-
-  Timer { id: noticeTimer; interval: 5000; onTriggered: root.notice = "" }
-
-  Process {
-    id: killProcess
-    property string target: ""
-    stderr: StdioCollector { id: killErr }
-    onExited: function(code) {
-      if (code === 0) root.showNotice("Asked " + target + " to quit.", false)
-      else root.showNotice("Could not end " + target + ": " + (killErr.text.trim().replace(/^.*kill: /, "") || "exit " + code), true)
-    }
   }
 
   IpcHandler {
@@ -352,9 +317,15 @@ UI.Panel {
     readonly property color toned: root.tone(lvl, base)
     readonly property color fill: lvl > 0 ? toned : (root.accentMode ? root.accent : base)
     readonly property bool showIcon: metric !== "network" || root.barStyle !== "text" || root.vertical
-    // Storage changes too slowly for a sparkline, so it keeps a meter there.
-    readonly property string style: metric === "monitor" ? "icon"
-      : metric === "storage" && root.barStyle === "graph" ? "meter" : root.barStyle
+    readonly property string style: {
+      if (metric === "monitor" || root.barStyle === "icon") return "icon"
+      if (metric === "storage") {
+        if (!root.storageRow) return "text"
+        // Storage changes too slowly for a sparkline.
+        if (root.barStyle === "graph") return "meter"
+      }
+      return root.barStyle
+    }
     readonly property real glyph: Style.bar.iconFont
 
     implicitWidth: layout.implicitWidth
@@ -440,7 +411,7 @@ UI.Panel {
       id: body
       anchors.fill: parent
       focus: true
-      Keys.onEscapePressed: root.pendingKill ? root.pendingKill = null : root.close()
+      Keys.onEscapePressed: root.close()
       Keys.onPressed: function(event) {
         var pages = ["overview", "processes", "sensors"]
         var i = pages.indexOf(root.page)
@@ -512,12 +483,6 @@ UI.Panel {
               { value: "sensors", label: "Sensors", icon: Model.ICONS.sensors }
             ]
             onChanged: function(value) { root.page = value }
-          }
-
-          Notice {
-            visible: root.notice !== ""
-            text: root.notice
-            error: root.noticeIsError
           }
 
           // ---- Overview.
@@ -728,16 +693,6 @@ UI.Panel {
               }
             }
 
-            Notice {
-              visible: root.pendingKill !== null
-              text: root.pendingKill ? "End " + root.pendingKill.name + " (" + root.pendingKill.pid + ")? It gets SIGTERM and a chance to save." : ""
-              error: true
-              actionText: "End"
-              secondaryText: "Cancel"
-              onAction: root.endProcess(root.pendingKill.pid, root.pendingKill.name)
-              onSecondary: root.pendingKill = null
-            }
-
             Item {
               width: parent.width
               height: procHeader.implicitHeight
@@ -752,15 +707,31 @@ UI.Panel {
                 font.pixelSize: Style.font.caption
                 font.letterSpacing: 1
               }
-              Text {
-                textFormat: Text.PlainText
+              Row {
                 anchors.right: parent.right
-                anchors.rightMargin: Style.space(8) + Style.space(28)
-                text: "CPU      MEMORY"
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.letterSpacing: 1
+                anchors.rightMargin: Style.space(4)
+                spacing: Style.space(8)
+
+                Text {
+                  textFormat: Text.PlainText
+                  width: Style.space(48)
+                  horizontalAlignment: Text.AlignRight
+                  text: "CPU"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.letterSpacing: 1
+                }
+                Text {
+                  textFormat: Text.PlainText
+                  width: Style.space(64)
+                  horizontalAlignment: Text.AlignRight
+                  text: "MEMORY"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.letterSpacing: 1
+                }
               }
             }
 
@@ -1140,15 +1111,11 @@ UI.Panel {
     }
   }
 
-  component ProcessRow: UI.CursorSurface {
+  component ProcessRow: Item {
     id: prow
     required property var modelData
     readonly property bool mine: modelData.user === root.user
     implicitHeight: Style.spacing.controlHeight
-    foreground: root.fg
-    hasCursor: rowMouse.containsMouse || endButton.hot
-
-    MouseArea { id: rowMouse; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
 
     RowLayout {
       anchors.fill: parent
@@ -1192,73 +1159,6 @@ UI.Panel {
         font.family: root.fontFamily
         font.pixelSize: Style.font.bodySmall
         font.bold: root.processSort === "memory"
-      }
-      UI.PanelActionButton {
-        id: endButton
-        property bool hot: false
-        // Only your own processes: the rest would need root anyway.
-        opacity: prow.mine ? (rowMouse.containsMouse || hot ? 1 : 0) : 0
-        enabled: prow.mine && !killProcess.running
-        iconText: Model.ICONS.close
-        tooltipText: "End " + prow.modelData.name
-        foreground: root.urgent
-        fontFamily: root.fontFamily
-        onHovered: function(on) { hot = on }
-        onClicked: root.pendingKill = { pid: prow.modelData.pid, name: prow.modelData.name }
-      }
-    }
-  }
-
-  // A feedback strip, as the stock panels draw them.
-  component Notice: UI.CursorSurface {
-    id: notice
-    property string text: ""
-    property bool error: false
-    property string actionText: ""
-    property string secondaryText: ""
-    signal action()
-    signal secondary()
-    readonly property color toneColor: error ? root.urgent : root.fg
-
-    width: parent ? parent.width : implicitWidth
-    implicitHeight: noticeRow.implicitHeight + Style.space(16)
-    foreground: toneColor
-    bordered: true
-    color: root.alpha(toneColor, 0.07)
-
-    RowLayout {
-      id: noticeRow
-      anchors.fill: parent
-      anchors.margins: Style.space(8)
-      anchors.leftMargin: Style.space(10)
-      spacing: Style.space(8)
-      Text {
-        textFormat: Text.PlainText
-        Layout.fillWidth: true
-        text: notice.text
-        wrapMode: Text.Wrap
-        color: notice.toneColor
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.bodySmall
-      }
-      UI.Button {
-        visible: notice.secondaryText !== ""
-        text: notice.secondaryText
-        focusable: true
-        fontSize: Style.font.bodySmall
-        foreground: root.fg
-        fontFamily: root.fontFamily
-        onClicked: notice.secondary()
-      }
-      UI.Button {
-        visible: notice.actionText !== ""
-        text: notice.actionText
-        bordered: true
-        focusable: true
-        fontSize: Style.font.bodySmall
-        foreground: notice.toneColor
-        fontFamily: root.fontFamily
-        onClicked: notice.action()
       }
     }
   }
